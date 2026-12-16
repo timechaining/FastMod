@@ -560,6 +560,59 @@ pub async fn gb_get_mod_detail(
         .await
 }
 
+#[tauri::command]
+pub fn gb_list_favorites(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<Vec<crate::models::GbSavedMod>> {
+    let conn = state.db.lock().map_err(|_| AppError::Operation("数据库锁异常".into()))?;
+    db::list_gb_favorites(&conn, &game_id)
+}
+
+#[tauri::command]
+pub fn gb_toggle_favorite(
+    state: State<'_, AppState>,
+    item: crate::models::GbSavedMod,
+) -> AppResult<bool> {
+    let conn = state.db.lock().map_err(|_| AppError::Operation("数据库锁异常".into()))?;
+    db::toggle_gb_favorite(&conn, &item)
+}
+
+#[tauri::command]
+pub fn gb_list_history(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<Vec<crate::models::GbSavedMod>> {
+    let conn = state.db.lock().map_err(|_| AppError::Operation("数据库锁异常".into()))?;
+    db::list_gb_history(&conn, &game_id, 100)
+}
+
+#[tauri::command]
+pub fn gb_record_history(
+    state: State<'_, AppState>,
+    item: crate::models::GbSavedMod,
+) -> AppResult<()> {
+    let conn = state.db.lock().map_err(|_| AppError::Operation("数据库锁异常".into()))?;
+    db::record_gb_history(&conn, &item, 100)
+}
+
+#[tauri::command]
+pub fn gb_remove_history_item(
+    state: State<'_, AppState>,
+    game_id: String,
+    gb_mod_id: i64,
+    section: String,
+) -> AppResult<()> {
+    let conn = state.db.lock().map_err(|_| AppError::Operation("数据库锁异常".into()))?;
+    db::remove_gb_history_item(&conn, &game_id, gb_mod_id, &section)
+}
+
+#[tauri::command]
+pub fn gb_clear_history(state: State<'_, AppState>, game_id: String) -> AppResult<()> {
+    let conn = state.db.lock().map_err(|_| AppError::Operation("数据库锁异常".into()))?;
+    db::clear_gb_history(&conn, &game_id)
+}
+
 fn emit_dl_progress(
     app: &tauri::AppHandle,
     task_id: &str,

@@ -1,6 +1,7 @@
 use crate::error::AppResult;
 use crate::models::{
-    AppSettings, Category, Game, GamePayload, ModItem, ModUpdatePayload, Preset, TranslationResult,
+    AppSettings, Category, Game, GamePayload, GbSavedMod, ModItem, ModUpdatePayload, Preset,
+    TranslationResult,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -89,6 +90,44 @@ pub fn init_db(db_path: &Path, default_library_root: &str) -> AppResult<Connecti
             translated_text TEXT NOT NULL,
             provider TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS gb_favorites (
+            game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+            gb_mod_id INTEGER NOT NULL,
+            section TEXT NOT NULL DEFAULT 'Mod',
+            name TEXT NOT NULL,
+            author TEXT NOT NULL DEFAULT '',
+            likes INTEGER NOT NULL DEFAULT 0,
+            views INTEGER NOT NULL DEFAULT 0,
+            date_added INTEGER NOT NULL DEFAULT 0,
+            date_modified INTEGER NOT NULL DEFAULT 0,
+            profile_url TEXT NOT NULL DEFAULT '',
+            thumbnail_url TEXT,
+            cover_url TEXT,
+            category_name TEXT,
+            has_nsfw INTEGER NOT NULL DEFAULT 0,
+            saved_at TEXT NOT NULL,
+            PRIMARY KEY (game_id, gb_mod_id, section)
+        );
+
+        CREATE TABLE IF NOT EXISTS gb_history (
+            game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+            gb_mod_id INTEGER NOT NULL,
+            section TEXT NOT NULL DEFAULT 'Mod',
+            name TEXT NOT NULL,
+            author TEXT NOT NULL DEFAULT '',
+            likes INTEGER NOT NULL DEFAULT 0,
+            views INTEGER NOT NULL DEFAULT 0,
+            date_added INTEGER NOT NULL DEFAULT 0,
+            date_modified INTEGER NOT NULL DEFAULT 0,
+            profile_url TEXT NOT NULL DEFAULT '',
+            thumbnail_url TEXT,
+            cover_url TEXT,
+            category_name TEXT,
+            has_nsfw INTEGER NOT NULL DEFAULT 0,
+            viewed_at TEXT NOT NULL,
+            PRIMARY KEY (game_id, gb_mod_id, section)
         );
         ",
     )?;
@@ -1087,6 +1126,161 @@ pub fn delete_preset(conn: &Connection, preset_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+fn map_saved_mod_row(r: &rusqlite::Row) -> rusqlite::Result<GbSavedMod> {
+    Ok(GbSavedMod {
+        game_id: r.get(0)?,
+        gb_mod_id: r.get(1)?,
+        section: r.get(2)?,
+        name: r.get(3)?,
+        author: r.get(4)?,
+        likes: r.get(5)?,
+        views: r.get(6)?,
+        date_added: r.get(7)?,
+        date_modified: r.get(8)?,
+        profile_url: r.get(9)?,
+        thumbnail_url: r.get(10)?,
+        cover_url: r.get(11)?,
+        category_name: r.get(12)?,
+        has_nsfw: r.get::<_, i64>(13)? != 0,
+        timestamp: r.get(14)?,
+    })
+}
+
+pub fn list_gb_favorites(conn: &Connection, game_id: &str) -> AppResult<Vec<GbSavedMod>> {
+    let mut stmt = conn.prepare(
+        "SELECT game_id, gb_mod_id, section, name, author, likes, views, date_added, date_modified,
+                profile_url, thumbnail_url, cover_url, category_name, has_nsfw, saved_at
+         FROM gb_favorites
+         WHERE game_id = ?1
+         ORDER BY saved_at DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![game_id], map_saved_mod_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn toggle_gb_favorite(conn: &Connection, item: &GbSavedMod) -> AppResult<bool> {
+    let section = if item.section.trim().is_empty() {
+        "Mod"
+    } else {
+        item.section.trim()
+    };
+    let deleted = conn.execute(
+        "DELETE FROM gb_favorites WHERE game_id = ?1 AND gb_mod_id = ?2 AND section = ?3",
+        params![item.game_id, item.gb_mod_id, section],
+    )?;
+    if deleted > 0 {
+        return Ok(false);
+    }
+
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO gb_favorites (
+            game_id, gb_mod_id, section, name, author, likes, views, date_added, date_modified,
+            profile_url, thumbnail_url, cover_url, category_name, has_nsfw, saved_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            item.game_id,
+            item.gb_mod_id,
+            section,
+            item.name,
+            item.author,
+            item.likes,
+            item.views,
+            item.date_added,
+            item.date_modified,
+            item.profile_url,
+            item.thumbnail_url,
+            item.cover_url,
+            item.category_name,
+            if item.has_nsfw { 1 } else { 0 },
+            now
+        ],
+    )?;
+    Ok(true)
+}
+
+pub fn list_gb_history(conn: &Connection, game_id: &str, limit: i64) -> AppResult<Vec<GbSavedMod>> {
+    let mut stmt = conn.prepare(
+        "SELECT game_id, gb_mod_id, section, name, author, likes, views, date_added, date_modified,
+                profile_url, thumbnail_url, cover_url, category_name, has_nsfw, viewed_at
+         FROM gb_history
+         WHERE game_id = ?1
+         ORDER BY viewed_at DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![game_id, limit.max(1)], map_saved_mod_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn record_gb_history(conn: &Connection, item: &GbSavedMod, max_keep: i64) -> AppResult<()> {
+    let section = if item.section.trim().is_empty() {
+        "Mod"
+    } else {
+        item.section.trim()
+    };
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT OR REPLACE INTO gb_history (
+            game_id, gb_mod_id, section, name, author, likes, views, date_added, date_modified,
+            profile_url, thumbnail_url, cover_url, category_name, has_nsfw, viewed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            item.game_id,
+            item.gb_mod_id,
+            section,
+            item.name,
+            item.author,
+            item.likes,
+            item.views,
+            item.date_added,
+            item.date_modified,
+            item.profile_url,
+            item.thumbnail_url,
+            item.cover_url,
+            item.category_name,
+            if item.has_nsfw { 1 } else { 0 },
+            now
+        ],
+    )?;
+
+    if max_keep > 0 {
+        conn.execute(
+            "DELETE FROM gb_history
+             WHERE game_id = ?1
+               AND rowid NOT IN (
+                 SELECT rowid FROM gb_history
+                 WHERE game_id = ?1
+                 ORDER BY viewed_at DESC
+                 LIMIT ?2
+               )",
+            params![item.game_id, max_keep],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn remove_gb_history_item(
+    conn: &Connection,
+    game_id: &str,
+    gb_mod_id: i64,
+    section: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM gb_history WHERE game_id = ?1 AND gb_mod_id = ?2 AND section = ?3",
+        params![game_id, gb_mod_id, section],
+    )?;
+    Ok(())
+}
+
+pub fn clear_gb_history(conn: &Connection, game_id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM gb_history WHERE game_id = ?1", params![game_id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1294,6 +1488,54 @@ mod tests {
         let cleared = clear_translation_cache(&conn).unwrap();
         assert_eq!(cleared, 1);
         assert!(get_cached_translation(&conn, "Hide UID").unwrap().is_none());
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_gb_favorites_and_history_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("fastmod_gbsaved_test_{}", Uuid::new_v4()));
+        let db_path = tmp.join("saved.db");
+        let lib_dir = tmp.join("lib");
+        let conn = init_db(&db_path, &lib_dir.to_string_lossy()).unwrap();
+        let zzz = list_games(&conn).unwrap().into_iter().next().unwrap();
+
+        let make_item = |id: i64, name: &str| GbSavedMod {
+            game_id: zzz.id.clone(),
+            gb_mod_id: id,
+            section: "Mod".into(),
+            name: name.into(),
+            author: "Author".into(),
+            likes: 10,
+            views: 200,
+            date_added: 1700000000,
+            date_modified: 1700001000,
+            profile_url: format!("https://gamebanana.com/mods/{id}"),
+            thumbnail_url: Some("https://img/thumb.jpg".into()),
+            cover_url: Some("https://img/full.jpg".into()),
+            category_name: Some("Belle".into()),
+            has_nsfw: false,
+            timestamp: String::new(),
+        };
+
+        let first = make_item(101, "Skirt Mod");
+        assert!(toggle_gb_favorite(&conn, &first).unwrap());
+        assert_eq!(list_gb_favorites(&conn, &zzz.id).unwrap().len(), 1);
+        assert!(!toggle_gb_favorite(&conn, &first).unwrap());
+        assert_eq!(list_gb_favorites(&conn, &zzz.id).unwrap().len(), 0);
+
+        record_gb_history(&conn, &make_item(1, "One"), 2).unwrap();
+        record_gb_history(&conn, &make_item(2, "Two"), 2).unwrap();
+        record_gb_history(&conn, &make_item(3, "Three"), 2).unwrap();
+        let hist = list_gb_history(&conn, &zzz.id, 10).unwrap();
+        assert_eq!(hist.len(), 2);
+
+        remove_gb_history_item(&conn, &zzz.id, hist[0].gb_mod_id, "Mod").unwrap();
+        assert_eq!(list_gb_history(&conn, &zzz.id, 10).unwrap().len(), 1);
+
+        clear_gb_history(&conn, &zzz.id).unwrap();
+        assert_eq!(list_gb_history(&conn, &zzz.id, 10).unwrap().len(), 0);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&tmp);

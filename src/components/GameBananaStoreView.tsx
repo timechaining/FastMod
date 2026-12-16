@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Calendar,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -9,11 +10,14 @@ import {
   Eye,
   EyeOff,
   Heart,
+  History,
   Languages,
   Loader2,
   RefreshCw,
   Search,
   ShieldAlert,
+  Star,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -25,10 +29,42 @@ import type {
   Category,
   GbModDetail,
   GbModSummary,
+  GbSavedMod,
   GbSection,
   NsfwFilter,
   TranslationResult,
 } from "../types";
+
+type StoreViewMode = "browse" | "favorites" | "history";
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function formatUnixDate(ts: number): string {
+  if (!ts || ts <= 0) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatUnixDateTime(ts: number): string {
+  if (!ts || ts <= 0) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function formatIsoShort(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
 
 function formatSize(bytes: number, unknownText: string): string {
   if (!bytes) return unknownText;
@@ -37,10 +73,31 @@ function formatSize(bytes: number, unknownText: string): string {
   return `${(bytes / 1024).toFixed(0)} KB`;
 }
 
-function parseGbModIdFromInput(raw: string): number | null {
-  const m = raw.trim().match(/gamebanana\.com\/mods\/(\d+)/i);
-  if (m) return Number(m[1]);
+function parseGbUrlInput(raw: string): { id: number; section: GbSection } | null {
+  const trimmed = raw.trim();
+  const modMatch = trimmed.match(/gamebanana\.com\/mods\/(\d+)/i);
+  if (modMatch) return { id: Number(modMatch[1]), section: "Mod" };
+  const toolMatch = trimmed.match(/gamebanana\.com\/tools\/(\d+)/i);
+  if (toolMatch) return { id: Number(toolMatch[1]), section: "Tool" };
+  const soundMatch = trimmed.match(/gamebanana\.com\/sounds\/(\d+)/i);
+  if (soundMatch) return { id: Number(soundMatch[1]), section: "Sound" };
   return null;
+}
+
+function buildPageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | "..."> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let p = start; p <= end; p++) {
+    pages.push(p);
+  }
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
 }
 
 function isMostlyChineseClient(text: string): boolean {
@@ -48,6 +105,10 @@ function isMostlyChineseClient(text: string): boolean {
   if (!nonWs) return false;
   const cjk = (nonWs.match(/[\u4e00-\u9fff]/g) ?? []).length;
   return cjk >= 2 && cjk / nonWs.length >= 0.3;
+}
+
+function savedModKey(section: string, gbModId: number): string {
+  return `${section}:${gbModId}`;
 }
 
 export function GameBananaStoreView() {
@@ -64,6 +125,7 @@ export function GameBananaStoreView() {
   const activeGameId = discoverGameId ?? selectedGameId ?? games[0]?.id ?? null;
   const activeGame = games.find((g) => g.id === activeGameId) ?? null;
 
+  const [viewMode, setViewMode] = useState<StoreViewMode>("browse");
   const [section, setSection] = useState<GbSection>("Mod");
   const [nsfwFilter, setNsfwFilter] = useState<NsfwFilter>("all");
   const [blurNsfw, setBlurNsfw] = useState(true);
@@ -80,6 +142,9 @@ export function GameBananaStoreView() {
   const [activeSearch, setActiveSearch] = useState("");
   const [sort, setSort] = useState("Generic_Newest");
   const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [jumpPageInput, setJumpPageInput] = useState("");
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [loadingList, setLoadingList] = useState(false);
   const [records, setRecords] = useState<GbModSummary[]>([]);
@@ -87,8 +152,12 @@ export function GameBananaStoreView() {
   const [isComplete, setIsComplete] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
 
+  const [favorites, setFavorites] = useState<GbSavedMod[]>([]);
+  const [history, setHistory] = useState<GbSavedMod[]>([]);
+
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<GbModDetail | null>(null);
+  const [detailSection, setDetailSection] = useState<GbSection>("Mod");
   const [activeGalleryIdx, setActiveGalleryIdx] = useState(0);
 
   // Auto-translation state inside Detail Modal (defaults ON only for Chinese UI)
@@ -108,20 +177,41 @@ export function GameBananaStoreView() {
   const [translatedFileDescs, setTranslatedFileDescs] = useState<Record<number, string>>({});
   const translateReqIdRef = useRef(0);
 
+  const favoriteKeySet = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of favorites) {
+      s.add(savedModKey(f.section || "Mod", f.gb_mod_id));
+    }
+    return s;
+  }, [favorites]);
+
+  const refreshSavedLists = useCallback(async (gameId: string) => {
+    const [favs, hist] = await Promise.all([
+      api.gbListFavorites(gameId).catch(() => []),
+      api.gbListHistory(gameId).catch(() => []),
+    ]);
+    setFavorites(favs);
+    setHistory(hist);
+  }, []);
+
   useEffect(() => {
     if (!activeGameId) return;
     setSelectedGbCatId(null);
+    setViewMode("browse");
     setPage(1);
+    setTotalPages(1);
+    setJumpPageInput("");
     setActiveSearch("");
     setSearchInput("");
     api
       .listCategories(activeGameId)
       .then((cats) => setStoreCats(cats))
       .catch(() => setStoreCats([]));
-  }, [activeGameId]);
+    refreshSavedLists(activeGameId);
+  }, [activeGameId, refreshSavedLists]);
 
   const fetchMods = useCallback(async () => {
-    if (!activeGameId) return;
+    if (!activeGameId || viewMode !== "browse") return;
     setLoadingList(true);
     setListError(null);
     try {
@@ -136,17 +226,35 @@ export function GameBananaStoreView() {
       setRecords(res.records);
       setTotalCount(res.total_count);
       setIsComplete(res.is_complete);
+      setTotalPages(Math.max(1, res.total_pages || 1));
     } catch (e) {
       setListError(typeof e === "string" ? e : String(e));
       setRecords([]);
     } finally {
       setLoadingList(false);
     }
-  }, [activeGameId, section, selectedGbCatId, activeSearch, sort, page]);
+  }, [activeGameId, viewMode, section, selectedGbCatId, activeSearch, sort, page]);
 
   useEffect(() => {
     fetchMods();
   }, [fetchMods]);
+
+  const goToPage = useCallback(
+    (target: number) => {
+      const clamped = Math.max(1, Math.min(totalPages, Math.floor(target)));
+      setPage(clamped);
+      feedScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    [totalPages]
+  );
+
+  const handleJumpPageSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number.parseInt(jumpPageInput.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    goToPage(parsed);
+    setJumpPageInput("");
+  };
 
   const handleSyncCats = async () => {
     if (!activeGameId) return;
@@ -250,8 +358,55 @@ export function GameBananaStoreView() {
     }
   };
 
-  const openDetailModal = async (gbModId: number) => {
+  const handleToggleFavorite = async (item: GbSavedMod, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      const nowFav = await api.gbToggleFavorite(item);
+      if (activeGameId) {
+        api.gbListFavorites(activeGameId).then(setFavorites).catch(() => {});
+      }
+      pushToast(
+        "success",
+        nowFav
+          ? tx(`已收藏「${item.name}」`, `Added "${item.name}" to favorites`)
+          : tx(`已取消收藏「${item.name}」`, `Removed "${item.name}" from favorites`)
+      );
+    } catch (err) {
+      pushToast("error", String(err));
+    }
+  };
+
+  const handleRemoveHistoryItem = async (item: GbSavedMod, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!activeGameId) return;
+    try {
+      await api.gbRemoveHistoryItem(activeGameId, item.gb_mod_id, item.section || "Mod");
+      setHistory((prev) =>
+        prev.filter((h) => !(h.gb_mod_id === item.gb_mod_id && h.section === item.section))
+      );
+    } catch (err) {
+      pushToast("error", String(err));
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (!activeGameId) return;
+    try {
+      await api.gbClearHistory(activeGameId);
+      setHistory([]);
+      pushToast("success", tx("已清空浏览历史", "Browsing history cleared"));
+    } catch (err) {
+      pushToast("error", String(err));
+    }
+  };
+
+  const openDetailModal = async (
+    gbModId: number,
+    targetSection: GbSection = section,
+    hint?: Partial<GbModSummary | GbSavedMod>
+  ) => {
     translateReqIdRef.current += 1;
+    setDetailSection(targetSection);
     setDetailLoading(true);
     setDetail(null);
     setActiveGalleryIdx(0);
@@ -261,10 +416,36 @@ export function GameBananaStoreView() {
     setTranslateError(null);
     setTranslateProvider(null);
     setLocalProgressText(null);
-    setShowTranslated(true);
+    setShowTranslated(!isEn);
     try {
-      const d = await api.gbGetModDetail(gbModId, section);
+      const d = await api.gbGetModDetail(gbModId, targetSection);
       setDetail(d);
+
+      if (activeGameId) {
+        const histPayload: GbSavedMod = {
+          game_id: activeGameId,
+          gb_mod_id: d.id,
+          section: targetSection,
+          name: d.name,
+          author: d.author,
+          likes: hint?.likes ?? 0,
+          views: hint?.views ?? 0,
+          date_added: d.date_added || hint?.date_added || 0,
+          date_modified: d.date_modified || hint?.date_modified || 0,
+          profile_url: d.profile_url,
+          thumbnail_url: hint?.thumbnail_url ?? d.images[0] ?? null,
+          cover_url: hint?.cover_url ?? d.images[0] ?? null,
+          category_name: d.category_name ?? hint?.category_name ?? null,
+          has_nsfw: d.has_nsfw,
+          timestamp: "",
+        };
+        api
+          .gbRecordHistory(histPayload)
+          .then(() => api.gbListHistory(activeGameId))
+          .then(setHistory)
+          .catch(() => {});
+      }
+
       if (autoTranslate) {
         runTranslation(d);
       }
@@ -277,12 +458,14 @@ export function GameBananaStoreView() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const directId = parseGbModIdFromInput(searchInput);
-    if (directId) {
-      openDetailModal(directId);
+    const direct = parseGbUrlInput(searchInput);
+    if (direct) {
+      openDetailModal(direct.id, direct.section);
       return;
     }
-    setPage(1);
+    if (viewMode === "browse") {
+      setPage(1);
+    }
     setActiveSearch(searchInput.trim());
   };
 
@@ -323,6 +506,29 @@ export function GameBananaStoreView() {
     if (nsfwFilter === "nsfw") return records.filter((r) => r.has_nsfw);
     return records;
   }, [records, nsfwFilter]);
+
+  const filteredSavedRecords = useMemo(() => {
+    const source = viewMode === "favorites" ? favorites : history;
+    const q = searchInput.trim().toLowerCase();
+    return source.filter((r) => {
+      if (nsfwFilter === "sfw" && r.has_nsfw) return false;
+      if (nsfwFilter === "nsfw" && !r.has_nsfw) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.author.toLowerCase().includes(q) ||
+        (r.category_name ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [viewMode, favorites, history, nsfwFilter, searchInput]);
+
+  const pageNumbers = useMemo(() => buildPageNumbers(page, totalPages), [page, totalPages]);
+
+  const latestFileDate = useMemo(() => {
+    if (!detail || detail.files.length <= 1) return 0;
+    const maxTs = detail.files.reduce((acc, f) => Math.max(acc, f.date_added || 0), 0);
+    return maxTs;
+  }, [detail]);
 
   if (!activeGame) {
     return (
@@ -369,12 +575,13 @@ export function GameBananaStoreView() {
               <button
                 key={sec}
                 onClick={() => {
+                  setViewMode("browse");
                   setSection(sec);
                   setSelectedGbCatId(null);
                   setPage(1);
                 }}
                 className={`px-3 py-1 rounded-full cursor-pointer transition-colors ${
-                  section === sec
+                  viewMode === "browse" && section === sec
                     ? "bg-white/18 text-white font-semibold"
                     : "text-white/60 hover:text-white"
                 }`}
@@ -382,6 +589,45 @@ export function GameBananaStoreView() {
                 {label}
               </button>
             ))}
+          </div>
+
+          {/* Saved Lists: Favorites & Browsing History */}
+          <div className="flex items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode((m) => (m === "favorites" ? "browse" : "favorites"))}
+              className={`px-3 py-1.5 rounded-full border flex items-center gap-1.5 cursor-pointer transition-colors ${
+                viewMode === "favorites"
+                  ? "bg-amber-400/18 border-amber-300/45 text-amber-200 font-semibold"
+                  : "bg-white/[0.05] border-white/10 text-white/70 hover:text-white hover:bg-white/10"
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${viewMode === "favorites" ? "fill-amber-300 text-amber-300" : ""}`} />
+              <span>{tx("收藏", "Favorites")}</span>
+              {favorites.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-white/12 text-[10px]">
+                  {favorites.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewMode((m) => (m === "history" ? "browse" : "history"))}
+              className={`px-3 py-1.5 rounded-full border flex items-center gap-1.5 cursor-pointer transition-colors ${
+                viewMode === "history"
+                  ? "bg-sky-400/18 border-sky-300/45 text-sky-200 font-semibold"
+                  : "bg-white/[0.05] border-white/10 text-white/70 hover:text-white hover:bg-white/10"
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{tx("历史", "History")}</span>
+              {history.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-white/12 text-[10px]">
+                  {history.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -421,7 +667,7 @@ export function GameBananaStoreView() {
         <div className="flex items-center gap-2 flex-wrap">
           <select
             value={sort}
-            disabled={Boolean(activeSearch)}
+            disabled={viewMode !== "browse" || Boolean(activeSearch)}
             onChange={(e) => {
               setSort(e.target.value);
               setPage(1);
@@ -475,7 +721,7 @@ export function GameBananaStoreView() {
 
       {/* Main Split: Left Grouped GB Categories + Right Mod Feed */}
       <div className="flex-1 flex min-h-0">
-        {section === "Mod" && (
+        {viewMode === "browse" && section === "Mod" && (
           <aside className="w-56 shrink-0 border-r border-white/10 p-3 flex flex-col gap-2 bg-black/20 overflow-hidden">
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-semibold text-white/50">{tx("按角色 / 分类浏览", "Categories")}</span>
@@ -590,8 +836,144 @@ export function GameBananaStoreView() {
         )}
 
         {/* Mod Cards Feed */}
-        <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-5">
-          {listError ? (
+        <div ref={feedScrollRef} className="flex-1 overflow-y-auto p-6 flex flex-col gap-5">
+          {viewMode !== "browse" ? (
+            <>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  {viewMode === "favorites" ? (
+                    <Star className="w-4 h-4 text-amber-300 fill-amber-300" />
+                  ) : (
+                    <History className="w-4 h-4 text-sky-300" />
+                  )}
+                  <h2 className="text-sm font-semibold text-white">
+                    {viewMode === "favorites"
+                      ? tx("我的收藏", "Favorites")
+                      : tx("最近浏览历史", "Browsing History")}
+                  </h2>
+                  <span className="text-xs text-white/45">({filteredSavedRecords.length})</span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {viewMode === "history" && history.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearHistory}
+                      className="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-rose-500/20 border border-white/10 hover:border-rose-400/35 text-xs text-white/75 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {tx("清空历史", "Clear History")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("browse")}
+                    className="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/14 border border-white/10 text-xs text-white/80 cursor-pointer"
+                  >
+                    {tx("返回浏览", "Back to Browse")}
+                  </button>
+                </div>
+              </div>
+
+              {filteredSavedRecords.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-sm text-white/45 gap-2">
+                  <span>
+                    {viewMode === "favorites"
+                      ? tx("还没有收藏任何 Mod，点击卡片右下角星标即可收藏。", "No favorites yet. Click the star on any mod card to save it.")
+                      : tx("暂无浏览记录，点开任意 Mod 详情后会自动记录。", "No browsing history yet.")}
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {filteredSavedRecords.map((item) => {
+                    const sec = (item.section as GbSection) || "Mod";
+                    const isFav = favoriteKeySet.has(savedModKey(sec, item.gb_mod_id));
+                    const savedPayload: GbSavedMod = { ...item, section: sec };
+                    const modDate = formatUnixDate(item.date_modified || item.date_added);
+
+                    return (
+                      <div
+                        key={`${sec}:${item.gb_mod_id}`}
+                        onClick={() => openDetailModal(item.gb_mod_id, sec, item)}
+                        className="group rounded-2xl overflow-hidden bg-[#141824]/85 border border-white/10 hover:border-white/30 cursor-pointer transition-all hover:-translate-y-0.5 flex flex-col"
+                      >
+                        <div className="relative aspect-[16/10] bg-[#0e111a] overflow-hidden">
+                          {item.thumbnail_url ? (
+                            <img
+                              src={item.thumbnail_url}
+                              alt={item.name}
+                              loading="lazy"
+                              className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-105 ${
+                                item.has_nsfw && blurNsfw ? "blur-xl scale-110" : ""
+                              }`}
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-xs text-white/30">
+                              {tx("无预览图", "No Preview")}
+                            </div>
+                          )}
+                          {item.has_nsfw && (
+                            <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/85 text-white flex items-center gap-1">
+                              <ShieldAlert className="w-2.5 h-2.5" />
+                              NSFW
+                            </span>
+                          )}
+                          {item.category_name && (
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] bg-black/60 backdrop-blur-md border border-white/10 text-white/90">
+                              {item.category_name}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleFavorite(savedPayload, e)}
+                            title={isFav ? tx("取消收藏", "Remove from favorites") : tx("收藏", "Add to favorites")}
+                            className="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center text-white/80 hover:text-amber-300 hover:border-amber-300/45 cursor-pointer transition-colors"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${isFav ? "fill-amber-300 text-amber-300" : ""}`} />
+                          </button>
+                        </div>
+
+                        <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-semibold text-white line-clamp-1" title={item.name}>
+                              {item.name}
+                            </h3>
+                            <p className="text-xs text-white/50 truncate mt-0.5">
+                              by {item.author || tx("匿名", "Anonymous")}
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-white/50 pt-1 border-t border-white/[0.06] gap-2">
+                            <span className="truncate">
+                              {viewMode === "history"
+                                ? `${tx("浏览于", "Viewed")} ${formatIsoShort(item.timestamp)}`
+                                : modDate
+                                  ? `${tx("更新于", "Updated")} ${modDate}`
+                                  : sec}
+                            </span>
+                            {viewMode === "history" ? (
+                              <button
+                                type="button"
+                                onClick={(e) => handleRemoveHistoryItem(savedPayload, e)}
+                                title={tx("移除此记录", "Remove")}
+                                className="p-1 rounded-full hover:bg-white/10 text-white/40 hover:text-rose-300 cursor-pointer shrink-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            ) : (
+                              <span className="flex items-center gap-1 shrink-0">
+                                <Heart className="w-3 h-3 text-rose-400" />
+                                {item.likes}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : listError ? (
             <div className="glass-card rounded-2xl p-6 border border-red-400/30 text-sm space-y-2 max-w-xl">
               <p className="font-semibold text-red-300">{tx("连接 GameBanana 失败", "Failed to connect to GameBanana")}</p>
               <p className="text-xs text-white/70 break-all">{listError}</p>
@@ -635,86 +1017,172 @@ export function GameBananaStoreView() {
           ) : (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {filteredRecords.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => openDetailModal(item.id)}
-                    className="group rounded-2xl overflow-hidden bg-[#141824]/85 border border-white/10 hover:border-white/30 cursor-pointer transition-all hover:-translate-y-0.5 flex flex-col"
-                  >
-                    <div className="relative aspect-[16/10] bg-[#0e111a] overflow-hidden">
-                      {item.thumbnail_url ? (
-                        <img
-                          src={item.thumbnail_url}
-                          alt={item.name}
-                          loading="lazy"
-                          className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-105 ${
-                            item.has_nsfw && blurNsfw ? "blur-xl scale-110" : ""
-                          }`}
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-xs text-white/30">
-                          {tx("无预览图", "No Preview")}
-                        </div>
-                      )}
-                      {item.has_nsfw && (
-                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/85 text-white flex items-center gap-1">
-                          <ShieldAlert className="w-2.5 h-2.5" />
-                          NSFW
-                        </span>
-                      )}
-                      {item.category_name && (
-                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] bg-black/60 backdrop-blur-md border border-white/10 text-white/90">
-                          {item.category_name}
-                        </span>
-                      )}
-                    </div>
+                {filteredRecords.map((item) => {
+                  const isFav = favoriteKeySet.has(savedModKey(section, item.id));
+                  const favPayload: GbSavedMod = {
+                    game_id: activeGame.id,
+                    gb_mod_id: item.id,
+                    section,
+                    name: item.name,
+                    author: item.author,
+                    likes: item.likes,
+                    views: item.views,
+                    date_added: item.date_added,
+                    date_modified: item.date_modified,
+                    profile_url: item.profile_url,
+                    thumbnail_url: item.thumbnail_url,
+                    cover_url: item.cover_url,
+                    category_name: item.category_name,
+                    has_nsfw: item.has_nsfw,
+                    timestamp: "",
+                  };
+                  const dateText = formatUnixDate(item.date_modified || item.date_added);
 
-                    <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-white line-clamp-1" title={item.name}>
-                          {item.name}
-                        </h3>
-                        <p className="text-xs text-white/50 truncate mt-0.5">
-                          by {item.author || tx("匿名", "Anonymous")}
-                        </p>
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => openDetailModal(item.id, section, item)}
+                      className="group rounded-2xl overflow-hidden bg-[#141824]/85 border border-white/10 hover:border-white/30 cursor-pointer transition-all hover:-translate-y-0.5 flex flex-col"
+                    >
+                      <div className="relative aspect-[16/10] bg-[#0e111a] overflow-hidden">
+                        {item.thumbnail_url ? (
+                          <img
+                            src={item.thumbnail_url}
+                            alt={item.name}
+                            loading="lazy"
+                            className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-105 ${
+                              item.has_nsfw && blurNsfw ? "blur-xl scale-110" : ""
+                            }`}
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-xs text-white/30">
+                            {tx("无预览图", "No Preview")}
+                          </div>
+                        )}
+                        {item.has_nsfw && (
+                          <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/85 text-white flex items-center gap-1">
+                            <ShieldAlert className="w-2.5 h-2.5" />
+                            NSFW
+                          </span>
+                        )}
+                        {item.category_name && (
+                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] bg-black/60 backdrop-blur-md border border-white/10 text-white/90">
+                            {item.category_name}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleFavorite(favPayload, e)}
+                          title={isFav ? tx("取消收藏", "Remove from favorites") : tx("收藏", "Add to favorites")}
+                          className={`absolute bottom-2 right-2 w-7 h-7 rounded-full bg-black/60 backdrop-blur-md border flex items-center justify-center cursor-pointer transition-all ${
+                            isFav
+                              ? "border-amber-300/45 text-amber-300 opacity-100"
+                              : "border-white/15 text-white/80 opacity-0 group-hover:opacity-100 hover:text-amber-300"
+                          }`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${isFav ? "fill-amber-300" : ""}`} />
+                        </button>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-white/50 pt-1 border-t border-white/[0.06]">
-                        <span className="flex items-center gap-1">
-                          <Heart className="w-3 h-3 text-rose-400" />
-                          {item.likes}
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <Eye className="w-3 h-3" />
-                          {item.views}
-                        </span>
+
+                      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-white line-clamp-1" title={item.name}>
+                            {item.name}
+                          </h3>
+                          <p className="text-xs text-white/50 truncate mt-0.5">
+                            by {item.author || tx("匿名", "Anonymous")}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-white/50 pt-1 border-t border-white/[0.06]">
+                          <div className="flex items-center gap-3">
+                            <span className="flex items-center gap-1">
+                              <Heart className="w-3 h-3 text-rose-400" />
+                              {item.likes}
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <Eye className="w-3 h-3" />
+                              {item.views}
+                            </span>
+                          </div>
+                          {dateText && <span className="text-[10px] text-white/40">{dateText}</span>}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
-              {/* Pagination */}
-              <div className="flex items-center justify-between pt-2 pb-4 border-t border-white/10 text-xs text-white/60">
+              {/* Pagination with Total Pages & Direct Jump */}
+              <div className="flex items-center justify-between gap-3 flex-wrap pt-3 pb-4 border-t border-white/10 text-xs text-white/60">
                 <span>
-                  {tx(`第 ${page} 页`, `Page ${page}`)} {totalCount > 0 ? tx(`· 共约 ${totalCount} 条结果`, `· ~${totalCount} items`) : ""}
+                  {tx(`第 ${page} / ${totalPages} 页`, `Page ${page} / ${totalPages}`)}
+                  {totalCount > 0 ? tx(` · 共约 ${totalCount} 条结果`, ` · ~${totalCount} items`) : ""}
                 </span>
-                <div className="flex items-center gap-2">
+
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
+                    type="button"
                     disabled={page <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="px-3 py-1.5 rounded-full bg-white/[0.07] hover:bg-white/15 disabled:opacity-35 flex items-center gap-1 cursor-pointer"
+                    onClick={() => goToPage(page - 1)}
+                    className="px-2.5 py-1.5 rounded-full bg-white/[0.07] hover:bg-white/15 disabled:opacity-35 flex items-center gap-1 cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     {tx("上一页", "Prev")}
                   </button>
+
+                  {pageNumbers.map((pItem, idx) =>
+                    pItem === "..." ? (
+                      <span key={`ellipsis-${idx}`} className="px-1.5 text-white/35">
+                        ...
+                      </span>
+                    ) : (
+                      <button
+                        key={pItem}
+                        type="button"
+                        onClick={() => goToPage(pItem)}
+                        className={`min-w-[30px] h-[30px] px-2 rounded-full text-xs font-medium cursor-pointer transition-colors ${
+                          pItem === page
+                            ? "text-black font-bold"
+                            : "bg-white/[0.06] text-white/75 hover:bg-white/15 hover:text-white"
+                        }`}
+                        style={pItem === page ? { backgroundColor: activeGame.accent_color } : undefined}
+                      >
+                        {pItem}
+                      </button>
+                    )
+                  )}
+
                   <button
-                    disabled={isComplete || records.length === 0}
-                    onClick={() => setPage((p) => p + 1)}
-                    className="px-3 py-1.5 rounded-full bg-white/[0.07] hover:bg-white/15 disabled:opacity-35 flex items-center gap-1 cursor-pointer"
+                    type="button"
+                    disabled={isComplete || page >= totalPages || records.length === 0}
+                    onClick={() => goToPage(page + 1)}
+                    className="px-2.5 py-1.5 rounded-full bg-white/[0.07] hover:bg-white/15 disabled:opacity-35 flex items-center gap-1 cursor-pointer"
                   >
                     {tx("下一页", "Next")}
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
+
+                  {totalPages > 1 && (
+                    <form onSubmit={handleJumpPageSubmit} className="flex items-center gap-1.5 ml-2">
+                      <span className="text-white/45">{tx("跳至", "Go to")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={totalPages}
+                        value={jumpPageInput}
+                        onChange={(e) => setJumpPageInput(e.target.value)}
+                        placeholder={String(page)}
+                        className="w-14 px-2 py-1 rounded-full bg-white/[0.07] border border-white/12 text-center text-xs text-white focus:outline-none focus:border-white/35"
+                      />
+                      <span className="text-white/45">{tx("页", "")}</span>
+                      <button
+                        type="submit"
+                        className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs cursor-pointer"
+                      >
+                        {tx("跳转", "Go")}
+                      </button>
+                    </form>
+                  )}
                 </div>
               </div>
             </>
@@ -753,12 +1221,50 @@ export function GameBananaStoreView() {
                         {showTranslated && translatedTitle ? translatedTitle : detail.name}
                       </h2>
                       <p className="text-xs text-white/60 truncate">
-                        by {detail.author || tx("匿名", "Anonymous")} · {detail.category_name || section}
+                        by {detail.author || tx("匿名", "Anonymous")} · {detail.category_name || detailSection}
                         {detail.version ? ` · v${detail.version}` : ""}
+                        {(detail.date_modified || detail.date_added) > 0
+                          ? ` · ${tx("更新于", "Updated")} ${formatUnixDate(detail.date_modified || detail.date_added)}`
+                          : ""}
                       </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    {(() => {
+                      const isDetailFav = favoriteKeySet.has(savedModKey(detailSection, detail.id));
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleFavorite({
+                              game_id: activeGame.id,
+                              gb_mod_id: detail.id,
+                              section: detailSection,
+                              name: detail.name,
+                              author: detail.author,
+                              likes: 0,
+                              views: 0,
+                              date_added: detail.date_added,
+                              date_modified: detail.date_modified,
+                              profile_url: detail.profile_url,
+                              thumbnail_url: detail.images[0] ?? null,
+                              cover_url: detail.images[0] ?? null,
+                              category_name: detail.category_name,
+                              has_nsfw: detail.has_nsfw,
+                              timestamp: "",
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-full text-xs flex items-center gap-1.5 border cursor-pointer transition-colors ${
+                            isDetailFav
+                              ? "bg-amber-400/18 border-amber-300/45 text-amber-200"
+                              : "bg-white/[0.07] border-white/12 text-white/75 hover:text-white"
+                          }`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${isDetailFav ? "fill-amber-300 text-amber-300" : ""}`} />
+                          {isDetailFav ? tx("已收藏", "Favorited") : tx("收藏", "Favorite")}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => {
@@ -930,16 +1436,42 @@ export function GameBananaStoreView() {
                               showTranslated && translatedFileDescs[f.id]
                                 ? translatedFileDescs[f.id]
                                 : f.description;
+                            const fileDate = formatUnixDate(f.date_added);
+                            const fileDateTitle = formatUnixDateTime(f.date_added);
+                            const isLatestFile =
+                              detail.files.length > 1 && latestFileDate > 0 && f.date_added === latestFileDate;
+
                             return (
                               <div
                                 key={f.id}
-                                className="p-4 rounded-2xl bg-white/[0.06] backdrop-blur-xl border border-white/14 space-y-3"
+                                className={`p-4 rounded-2xl backdrop-blur-xl border space-y-3 ${
+                                  isLatestFile
+                                    ? "bg-white/[0.08] border-emerald-400/35"
+                                    : "bg-white/[0.06] border-white/14"
+                                }`}
                               >
                                 <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-white break-all">{f.filename}</p>
-                                  <p className="text-[11px] text-white/55 mt-1">
-                                    {formatSize(f.filesize, tx("未知大小", "Unknown"))}
-                                    {f.version ? ` · v${f.version}` : ""} · {f.download_count} {tx("次下载", "downloads")}
+                                  <div className="flex items-start justify-between gap-2">
+                                    <p className="text-xs font-semibold text-white break-all">{f.filename}</p>
+                                    {isLatestFile && (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 border border-emerald-300/40 text-emerald-200 shrink-0">
+                                        {tx("最新", "Latest")}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-white/55 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                    <span>{formatSize(f.filesize, tx("未知大小", "Unknown"))}</span>
+                                    {f.version && <span>· v{f.version}</span>}
+                                    <span>· {f.download_count} {tx("次下载", "downloads")}</span>
+                                    {fileDate && (
+                                      <span
+                                        title={fileDateTitle}
+                                        className="inline-flex items-center gap-1 text-white/75"
+                                      >
+                                        · <Calendar className="w-3 h-3 text-white/55" />
+                                        {tx(`发布于 ${fileDate}`, fileDate)}
+                                      </span>
+                                    )}
                                   </p>
                                   {fDesc && (
                                     <p className="text-[11px] text-white/75 mt-1.5">{fDesc}</p>
@@ -948,7 +1480,7 @@ export function GameBananaStoreView() {
 
                                 <button
                                   onClick={() => {
-                                    installGbMod(activeGame.id, detail.id, f.id, detail.name, section);
+                                    installGbMod(activeGame.id, detail.id, f.id, detail.name, detailSection);
                                     setDetail(null);
                                   }}
                                   className="w-full py-2.5 rounded-xl text-xs font-bold text-black flex items-center justify-center gap-1.5 cursor-pointer hover:brightness-105 transition-all"

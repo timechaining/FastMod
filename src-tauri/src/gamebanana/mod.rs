@@ -38,6 +38,8 @@ pub struct GbModListResponse {
     pub total_count: i64,
     pub is_complete: bool,
     pub page: u32,
+    pub per_page: u32,
+    pub total_pages: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +51,7 @@ pub struct GbFileOption {
     pub version: String,
     pub description: String,
     pub download_count: i64,
+    pub date_added: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +62,7 @@ pub struct GbModDetail {
     pub version: String,
     pub description_text: String,
     pub profile_url: String,
+    pub date_added: i64,
     pub date_modified: i64,
     pub has_nsfw: bool,
     pub category_id: Option<i64>,
@@ -230,6 +234,8 @@ struct GbFileDto {
     description: Option<String>,
     #[serde(rename = "_nDownloadCount", default)]
     download_count: i64,
+    #[serde(rename = "_tsDateAdded", default)]
+    date_added: i64,
     #[serde(rename = "_bIsArchived", default)]
     is_archived: bool,
 }
@@ -246,6 +252,8 @@ struct GbProfilePageDto {
     text: Option<String>,
     #[serde(rename = "_sProfileUrl", default)]
     profile_url: String,
+    #[serde(rename = "_tsDateAdded", default)]
+    date_added: i64,
     #[serde(rename = "_tsDateModified", default)]
     date_modified: i64,
     #[serde(rename = "_bHasContentRatings", default)]
@@ -512,11 +520,22 @@ pub async fn browse_mods(
         })
         .collect();
 
+    const PER_PAGE: u32 = 20;
+    let total_pages = if dto.metadata.record_count > 0 {
+        ((dto.metadata.record_count as u64 + PER_PAGE as u64 - 1) / PER_PAGE as u64).max(1) as u32
+    } else if dto.metadata.is_complete {
+        page.max(1)
+    } else {
+        page + 1
+    };
+
     Ok(GbModListResponse {
         records,
         total_count: dto.metadata.record_count,
         is_complete: dto.metadata.is_complete,
         page,
+        per_page: PER_PAGE,
+        total_pages,
     })
 }
 
@@ -557,6 +576,7 @@ pub async fn fetch_mod_detail(
             version: f.version.unwrap_or_default(),
             description: f.description.unwrap_or_default(),
             download_count: f.download_count,
+            date_added: f.date_added,
         })
         .collect();
 
@@ -587,6 +607,7 @@ pub async fn fetch_mod_detail(
             .map(strip_html_to_text)
             .unwrap_or_default(),
         profile_url: dto.profile_url,
+        date_added: dto.date_added,
         date_modified: dto.date_modified,
         has_nsfw: dto.has_content_ratings,
         category_id,

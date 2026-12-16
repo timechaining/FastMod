@@ -152,6 +152,8 @@ export interface GbModListResponse {
   total_count: number;
   is_complete: boolean;
   page: number;
+  per_page: number;
+  total_pages: number;
 }
 
 export interface GbFileOption {
@@ -162,6 +164,7 @@ export interface GbFileOption {
   version: string;
   description: string;
   download_count: number;
+  date_added: number;
 }
 
 export interface GbModDetail {
@@ -171,6 +174,7 @@ export interface GbModDetail {
   version: string;
   description_text: string;
   profile_url: string;
+  date_added: number;
   date_modified: number;
   has_nsfw: boolean;
   category_id: number | null;
@@ -179,6 +183,24 @@ export interface GbModDetail {
   category_is_character: boolean;
   images: string[];
   files: GbFileOption[];
+}
+
+export interface GbSavedMod {
+  game_id: string;
+  gb_mod_id: number;
+  section: GbSection | string;
+  name: string;
+  author: string;
+  likes: number;
+  views: number;
+  date_added: number;
+  date_modified: number;
+  profile_url: string;
+  thumbnail_url: string | null;
+  cover_url: string | null;
+  category_name: string | null;
+  has_nsfw: boolean;
+  timestamp: string;
 }
 
 export interface DownloadProgressPayload {

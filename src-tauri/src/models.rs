@@ -146,3 +146,23 @@ pub struct ImportResult {
     pub imported: Vec<ModItem>,
     pub errors: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GbSavedMod {
+    pub game_id: String,
+    pub gb_mod_id: i64,
+    pub section: String,
+    pub name: String,
+    pub author: String,
+    pub likes: i64,
+    pub views: i64,
+    pub date_added: i64,
+    pub date_modified: i64,
+    pub profile_url: String,
+    pub thumbnail_url: Option<String>,
+    pub cover_url: Option<String>,
+    pub category_name: Option<String>,
+    pub has_nsfw: bool,
+    #[serde(default)]
+    pub timestamp: String,
+}

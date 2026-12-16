@@ -8,6 +8,7 @@ import type {
   GamePayload,
   GbModDetail,
   GbModListResponse,
+  GbSavedMod,
   ImportResult,
   LogEntry,
   ModItem,
@@ -194,6 +195,13 @@ export const api = {
     }),
   gbGetModDetail: (gbModId: number, section: string = "Mod") =>
     invoke<GbModDetail>("gb_get_mod_detail", { gbModId, section }),
+  gbListFavorites: (gameId: string) => invoke<GbSavedMod[]>("gb_list_favorites", { gameId }),
+  gbToggleFavorite: (item: GbSavedMod) => invoke<boolean>("gb_toggle_favorite", { item }),
+  gbListHistory: (gameId: string) => invoke<GbSavedMod[]>("gb_list_history", { gameId }),
+  gbRecordHistory: (item: GbSavedMod) => invoke<void>("gb_record_history", { item }),
+  gbRemoveHistoryItem: (gameId: string, gbModId: number, section: string) =>
+    invoke<void>("gb_remove_history_item", { gameId, gbModId, section }),
+  gbClearHistory: (gameId: string) => invoke<void>("gb_clear_history", { gameId }),
   gbInstallMod: (
     gameId: string,
     gbModId: number,
