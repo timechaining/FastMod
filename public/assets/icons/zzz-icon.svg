@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="zzzBg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1A1E29"/>
+      <stop offset="1" stop-color="#0D0F16"/>
+    </linearGradient>
+    <linearGradient id="zzzNeon" x1="24" y1="24" x2="104" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E7FF4F"/>
+      <stop offset="1" stop-color="#B8E600"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#zzzBg)"/>
+  <!-- Cyber diagonal stripes -->
+  <path d="M-12 28L28 -12M100 140L140 100" stroke="#D8FF2A" stroke-opacity="0.22" stroke-width="6"/>
+  <path d="M10 116L30 96M98 32L118 12" stroke="#D8FF2A" stroke-opacity="0.35" stroke-width="3" stroke-linecap="round"/>
+  <!-- Stylized double-slash ZZZ emblem -->
+  <path d="M28 34H96L86 48H48L36 62H88L78 76H42L32 90H96L88 102H18L30 84H68L78 70H26L36 56H74L82 44H22L28 34Z" fill="url(#zzzNeon)"/>
+  <!-- Corner industrial dot -->
+  <circle cx="102" cy="100" r="5" fill="#FF3D77"/>
+</svg>

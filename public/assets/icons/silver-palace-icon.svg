@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="spBg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#121A2E"/>
+      <stop offset="1" stop-color="#0A0E1B"/>
+    </linearGradient>
+    <linearGradient id="spSilver" x1="64" y1="18" x2="64" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F0F8FF"/>
+      <stop offset="0.5" stop-color="#93D9FF"/>
+      <stop offset="1" stop-color="#4B8BE8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#spBg)"/>
+  <!-- Subtle gothic halo -->
+  <circle cx="64" cy="64" r="42" stroke="#7DD3FC" stroke-opacity="0.22" stroke-width="1.5"/>
+  <circle cx="64" cy="64" r="34" stroke="#E0F2FE" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="4 4"/>
+  <!-- Silver Palace gothic spire & diamond star crest -->
+  <path d="M64 20L74 48L100 64L74 80L64 108L54 80L28 64L54 48L64 20Z" fill="url(#spSilver)"/>
+  <path d="M64 38L69 57L86 64L69 71L64 90L59 71L42 64L59 57L64 38Z" fill="#0D1322"/>
+  <circle cx="64" cy="64" r="5" fill="#E0F2FE"/>
+</svg>
