@@ -1,0 +1,17 @@
+[package]
+name = "fastmod-setup"
+version = "0.1.0"
+description = "FastMod Self-Extracting Installer & Uninstaller"
+authors = ["xinghedu", "Antigravity"]
+edition = "2021"
+license = "GPL-3.0"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = "2"

@@ -10,6 +10,11 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/schemas/
 
+# Custom installer build outputs
+installer/target/
+installer/gen/schemas/
+dist-installer/
+
 # Logs & runtime data
 *.log
 *.db
